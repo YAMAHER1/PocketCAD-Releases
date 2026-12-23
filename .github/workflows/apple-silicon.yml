@@ -6,7 +6,7 @@ on:
       runner:
         description: Apple Silicon test system
         type: choice
-        options: [macos-26, macos-15]
+        options: [macos-26, macos-15, xcode-27]
         default: macos-26
       build:
         description: PocketCAD build (YYYYMMDD-HHMMSS)
@@ -22,7 +22,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ inputs.runner == 'xcode-27' && 'xcode-27' || inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 12
     env:
       BUILD: ${{ inputs.build }}
@@ -99,16 +99,38 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "verified/$app"
           binary="verified/$app/Contents/MacOS/PocketCAD"
           system_profiler SPDisplaysDataType
-          for mode in default metal gl; do
+          for mode in default metal; do
             echo "Testing renderer: $mode"
             if [[ "$mode" == default ]]; then
               if "$binary" --pocket-smoke | tee smoke.log; then break; fi
             else
               if "$binary" --pocket-smoke --use-gl=angle --use-angle="$mode" --ignore-gpu-blocklist | tee smoke.log; then break; fi
             fi
-            if [[ "$mode" == gl ]]; then exit 1; fi
           done
-          grep -q 'PocketCAD darwin .*"scene":true.*"plan":true.*"isolation":true' smoke.log
+          if ! grep -q '"scene":true.*"plan":true.*"isolation":true' smoke.log; then
+            echo "Native 3D unavailable on this runner. Checking WebGL in a separate software render test."
+            ditto "verified/$app" "test/$app"
+            binary="test/$app/Contents/MacOS/PocketCAD"
+            testlibs="test/$app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries"
+            loader=$(find "/Applications/Google Chrome.app/Contents/Frameworks" -iname 'libvulkan*.dylib' -type f -print -quit 2>/dev/null || true)
+            if [[ -z "$loader" ]]; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install vulkan-loader
+              loader="$(brew --prefix vulkan-loader)/lib/libvulkan.dylib"
+            fi
+            file "$loader"
+            cp -L "$loader" "$testlibs/libvulkan.dylib"
+            cp -L "$loader" "$testlibs/libvulkan.1.dylib"
+            codesign --force --sign - --timestamp=none "$testlibs/libvulkan.dylib"
+            codesign --force --sign - --timestamp=none "$testlibs/libvulkan.1.dylib"
+            export VK_ICD_FILENAMES="$PWD/$testlibs/vk_swiftshader_icd.json"
+            for mode in swiftshader swiftshader-webgl; do
+              echo "Testing renderer: $mode"
+              if "$binary" --pocket-smoke --use-gl=angle --use-angle="$mode" --enable-unsafe-swiftshader | tee smoke.log; then break; fi
+            done
+          fi
+          grep -q 'PocketCAD darwin .*"commands":true.*"bridge":true.*"planOk":true.*"parts":51.*"plan":true.*"isolation":true' smoke.log
+          grep -q '"scene":true' smoke.log
+          codesign --verify --deep --strict --verbose=2 "verified/$app"
           node - "$app" "$zip" <<'JS'
           const [app, file] = process.argv.slice(2);
           const fs = require('node:fs'), crypto = require('node:crypto'), path = require('node:path');
