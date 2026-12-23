@@ -115,10 +115,8 @@ jobs:
               loader="$(brew --prefix vulkan-loader)/lib/libvulkan.dylib"
             fi
             file "$loader"
-            cp -L "$loader" "$testlibs/libvulkan.dylib"
-            cp -L "$loader" "$testlibs/libvulkan.1.dylib"
-            codesign --force --sign - --timestamp=none "$testlibs/libvulkan.dylib"
-            codesign --force --sign - --timestamp=none "$testlibs/libvulkan.1.dylib"
+            cp -X -L "$loader" "$testlibs/libvulkan.dylib"
+            cp -X -L "$loader" "$testlibs/libvulkan.1.dylib"
             export VK_ICD_FILENAMES="$PWD/$testlibs/vk_swiftshader_icd.json"
             for mode in swiftshader swiftshader-webgl; do
               echo "Testing renderer: $mode"
