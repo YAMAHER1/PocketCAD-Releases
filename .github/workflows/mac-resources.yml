@@ -1,0 +1,133 @@
+name: Check ARM64 signature and shared resources on a second Mac
+run-name: Mac resources · ${{ inputs.build }}
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: PocketCAD build (YYYYMMDD-HHMMSS)
+        required: true
+      asset:
+        description: Unsigned draft asset ID
+        required: true
+      digest:
+        description: Expected SHA-256
+        required: true
+permissions:
+  contents: write
+jobs:
+  mac:
+    if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    env:
+      BUILD: ${{ inputs.build }}
+      ASSET: ${{ inputs.asset }}
+      EXPECTED: ${{ inputs.digest }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the specified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(uname -m) == x86_64 ]]
+          [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$ASSET" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/releases" --paginate --slurp > draft.json
+          jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
+          curl -fsSL --proto '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "https://api.github.com/repos/$GH_REPO/releases/assets/$ASSET" -o stage.zip
+          echo "$EXPECTED  stage.zip" | shasum -a 256 -c -
+      - name: Restore omitted Electron files if the package is compact
+        run: |
+          set -euo pipefail
+          if [[ $(head -c 2 stage.zip) == PK ]]; then exit 0; fi
+          curl --retry 3 -fsSL "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-arm64.zip" -o runtime.zip
+          echo "4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e  runtime.zip" | shasum -a 256 -c -
+          curl --retry 3 -fsSL https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz -o lib.tgz
+          [[ $(openssl dgst -sha512 -binary lib.tgz | openssl base64 -A) == "cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==" ]]
+          tar xzf lib.tgz package/lib
+          node <<'JS'
+          const fs=require('node:fs');
+          const {unzipSync,deflateSync}=require('./package/lib/index.cjs');
+          const digest=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+          const data=fs.readFileSync('stage.zip');
+          const raw=fs.readFileSync('runtime.zip');
+          const parts=unzipSync(raw);
+          let offset=data.indexOf(10)+1;
+          const {matches,runtime,sum}=JSON.parse(data.toString('utf8',0,offset));
+          if (runtime!==digest(raw)) throw Error('Runtime mismatch');
+          const list=[];
+          for (const {key,bytes} of matches) {
+            list.push(data.subarray(offset,offset+bytes),deflateSync(parts[key],{level:3}));
+            offset+=bytes;
+          }
+          list.push(data.subarray(offset));
+          const zip=Buffer.concat(list);
+          if(digest(zip)!==sum) throw Error('ZIP mismatch');
+          console.log('Verified complete ZIP:',sum);
+          fs.writeFileSync('stage.zip',zip);
+          JS
+      - name: Sign the ARM64 bundle and check shared app resources in native Electron
+        run: |
+          set -euo pipefail
+          app="PocketCAD-$BUILD.app"
+          zip="PocketCAD-$BUILD-mac-arm64.zip"
+          ditto -x -k stage.zip .
+          [[ $(lipo -archs "$app/Contents/MacOS/PocketCAD") == arm64 ]]
+          [[ $(jq -r '.pocketBuild.id' "$app/Contents/Resources/app/package.json") == "$BUILD" ]]
+          python3 - "$app" <<'PY'
+          import os, pathlib, subprocess, sys
+          app = pathlib.Path(sys.argv[1])
+          def sign(path):
+              subprocess.run(['codesign','--force','--sign','-','--timestamp=none',str(path)],check=True)
+          for folder, dirs, files in os.walk(app,topdown=False):
+              for filename in files:
+                  path = pathlib.Path(folder)/filename
+                  if path.is_symlink(): continue
+                  with open(path,'rb') as binary:
+                      if binary.read(4) == bytes.fromhex("cffaedfe"): sign(path)
+              if folder.endswith(('.framework','.app','.xpc')): sign(folder)
+          PY
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent --norsrc "$app" "$zip"
+          mkdir verified
+          ditto -x -k "$zip" verified
+          codesign --verify --deep --strict --verbose=2 "verified/$app"
+          curl --retry 3 -fsSL "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-x64.zip" -o test-runtime.zip
+          echo "5f24b6b10fdc4c40ca1ff4927cc4f7f29a3743f63230a4970d10c282f5b8ab2f  test-runtime.zip" | shasum -a 256 -c -
+          ditto -x -k test-runtime.zip test-runtime
+          binary="test-runtime/Electron.app/Contents/MacOS/Electron"
+          resources="$PWD/verified/$app/Contents/Resources/app"
+          system_profiler SPDisplaysDataType
+          for mode in default metal gl; do
+            echo "Testing renderer: $mode"
+            if [[ "$mode" == default ]]; then
+              if "$binary" "$resources" --pocket-smoke | tee smoke.log; then break; fi
+            else
+              if "$binary" "$resources" --pocket-smoke --use-gl=angle --use-angle="$mode" --ignore-gpu-blocklist | tee smoke.log; then break; fi
+            fi
+            if [[ "$mode" == gl ]]; then exit 1; fi
+          done
+          grep -q 'PocketCAD darwin .*"scene":true.*"plan":true.*"isolation":true' smoke.log
+          node - "$app" "$zip" <<'JS'
+          const [app, file] = process.argv.slice(2);
+          const fs = require('node:fs'), crypto = require('node:crypto'), path = require('node:path');
+          const {installAlongside} = require('./verified/'+app+'/Contents/Resources/app/updates.cjs');
+          const home = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'mac-update-'));
+          const offer = {id:process.env.BUILD, size:fs.statSync(file).size,
+            sha:crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')};
+          installAlongside({app:{getPath:()=>home}}, offer, path.resolve(file))
+            .then(target=>console.log('Verified side-by-side installation:',path.basename(target)))
+            .catch(error=>{console.error(error);process.exitCode=1});
+          JS
+          shasum -a 256 "$zip"
+      - name: Attach the checked archive to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
+          file="checked-$BUILD-arm64.zip"
+          mv "PocketCAD-$BUILD-mac-arm64.zip" "$file"
+          if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
+            gh release upload "v$BUILD" "$file"
+          fi
