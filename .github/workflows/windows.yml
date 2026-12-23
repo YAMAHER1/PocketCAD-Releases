@@ -1,0 +1,133 @@
+name: Check PocketCAD on Windows x64
+run-name: Windows x64 · ${{ inputs.build }}
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: PocketCAD build (YYYYMMDD-HHMMSS)
+        required: true
+      asset:
+        description: Compact draft asset ID
+        required: true
+      digest:
+        description: Expected SHA-256
+        required: true
+permissions:
+  contents: write
+jobs:
+  windows:
+    if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 12
+    env:
+      BUILD: ${{ inputs.build }}
+      ASSET: ${{ inputs.asset }}
+      EXPECTED: ${{ inputs.digest }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the specified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$ASSET" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/releases" --paginate --slurp > draft.json
+          jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
+          curl -fsSL --proto '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "https://api.github.com/repos/$GH_REPO/releases/assets/$ASSET" -o stage.bin
+          echo "$EXPECTED  stage.bin" | sha256sum -c -
+      - name: Verify the official Windows runtime and reproduce the Windows release
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip" -o electron.zip
+          echo "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3  electron.zip" | sha256sum -c -
+          curl -fsSL --retry 3 "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip" -o pwsh.zip
+          echo "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f  pwsh.zip" | sha256sum -c -
+          unzip -q pwsh.zip -d ps
+          python - <<'PY'
+          import base64, hashlib, json, os, struct, zipfile, pathlib
+          from pathlib import Path
+          src=Path('stage.bin').read_bytes()
+          meta=json.loads(src.split(b'\n',1)[0])
+          raw=zipfile.ZipFile('electron.zip')
+          root=Path('runtime')
+          root.mkdir()
+          for part in meta['matches']:
+              name=part['name']
+              target=(root/name).resolve()
+              assert root.resolve() in target.parents
+              target.parent.mkdir(exist_ok=True,parents=True)
+              if name=='PocketCAD.exe':
+                  # Reuse the official runtime, with the application branding stored by the Windows packager.
+                  exe=raw.read('electron.exe')
+                  brand=part['brand']
+                  header=base64.b64decode(brand['header'])
+                  resources=base64.b64decode(brand['resources'])
+                  pe=struct.unpack_from('<L',exe,60)[0]
+                  offset=pe+24+struct.unpack_from('<H',exe,pe+20)[0]
+                  for i in range(struct.unpack_from('<H',exe,pe+6)[0]):
+                      section,_,_,size,pos=struct.unpack_from('<8s4L',exe,offset+i*40)
+                      if section.rstrip(b'\0')==b'.reloc':
+                          assert size==brand['relocSize']
+                          data=header+exe[len(header):brand['offset']]+resources+exe[pos:pos+size]
+                          break
+                  else: raise ValueError('Missing relocation table')
+              else:
+                  data=raw.read(name)
+              assert hashlib.sha256(data).hexdigest()==part['sha'], 'Unexpected runtime file '+name
+              target.write_bytes(data)
+          print('Verified all runtime files')
+          PY
+          cat > pack.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path runtime).Path
+          $zip=[System.IO.Compression.ZipFile]::Open((Join-Path $PWD 'streams.zip'),'Create')
+          try{
+              Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
+                  $key=$_.FullName.Substring($root.Length+1).Replace('\','/')
+                  [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$_.FullName,$key,[IO.Compression.CompressionLevel]::Fastest) | Out-Null
+              }
+          }finally{$zip.Dispose()}
+          PS
+          ./ps/pwsh.exe -NoProfile -File pack.ps1
+          python - <<'PY'
+          import hashlib, json, os, zipfile
+          from pathlib import Path
+          src=Path('stage.bin').read_bytes()
+          meta,rest=src.split(b'\n',1)
+          config=json.loads(meta)
+          z=zipfile.ZipFile('streams.zip')
+          dst=Path('PocketCAD-'+os.environ['BUILD']+'-win-x64.exe')
+          with dst.open('xb') as f,open('streams.zip','rb') as streams:
+              for m in config['matches']:
+                  part=z.getinfo(m['name'])
+                  streams.seek(part.header_offset+30+len(part.filename)+len(part.extra))
+                  packed=streams.read(part.compress_size)
+                  assert hashlib.sha256(packed).hexdigest()==m['packed'], 'Compression mismatch '+m['name']
+                  f.write(rest[:m['prefix']])
+                  rest=rest[m['prefix']:]
+                  f.write(packed)
+              f.write(rest)
+          digest=hashlib.sha256(dst.read_bytes()).hexdigest()
+          assert digest==config['sum'], 'Final EXE mismatch'
+          print('Verified entire EXE:',digest)
+          PY
+      - name: Test the exact EXE on Windows x64
+        shell: pwsh
+        run: |
+          $bin=Join-Path $PWD "PocketCAD-$env:BUILD-win-x64.exe"
+          $p=Start-Process -FilePath $bin -WindowStyle Hidden -ArgumentList '--pocket-smoke' -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError errors.log
+          if(!$p.WaitForExit(120000)){throw 'Launch timeout'}
+          $p.WaitForExit()
+          $log=Get-Content smoke.log -Raw
+          Write-Host $log
+          if($p.ExitCode -ne 0 -or $log -notmatch '"scene":true.*"plan":true.*"isolation":true'){throw 'Smoke failed'}
+      - name: Attach the tested EXE to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
+          gh release upload "v$BUILD" "PocketCAD-$BUILD-win-x64.exe"
