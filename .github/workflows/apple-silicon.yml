@@ -92,7 +92,17 @@ jobs:
           mkdir verified
           ditto -x -k "$zip" verified
           codesign --verify --deep --strict --verbose=2 "verified/$app"
-          "verified/$app/Contents/MacOS/PocketCAD" --pocket-smoke --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader | tee smoke.log
+          binary="verified/$app/Contents/MacOS/PocketCAD"
+          system_profiler SPDisplaysDataType
+          for mode in default metal gl; do
+            echo "Testing renderer: $mode"
+            if [[ "$mode" == default ]]; then
+              if "$binary" --pocket-smoke | tee smoke.log; then break; fi
+            else
+              if "$binary" --pocket-smoke --use-gl=angle --use-angle="$mode" --ignore-gpu-blocklist | tee smoke.log; then break; fi
+            fi
+            if [[ "$mode" == gl ]]; then exit 1; fi
+          done
           grep -q 'PocketCAD darwin .*"scene":true.*"plan":true.*"isolation":true' smoke.log
           node - "$app" "$zip" <<'JS'
           const [app, file] = process.argv.slice(2);
