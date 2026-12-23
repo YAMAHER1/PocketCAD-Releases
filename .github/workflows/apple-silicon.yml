@@ -64,6 +64,17 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "verified/$app"
           "verified/$app/Contents/MacOS/PocketCAD" --pocket-smoke --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader | tee smoke.log
           grep -q 'PocketCAD darwin .*"scene":true.*"plan":true.*"isolation":true' smoke.log
+          node - "$app" "$zip" <<'JS'
+          const [app, file] = process.argv.slice(2);
+          const fs = require('node:fs'), crypto = require('node:crypto'), path = require('node:path');
+          const {installAlongside} = require('./verified/'+app+'/Contents/Resources/app/updates.cjs');
+          const home = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'mac-update-'));
+          const offer = {id:process.env.BUILD, size:fs.statSync(file).size,
+            sha:crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')};
+          installAlongside({app:{getPath:()=>home}}, offer, path.resolve(file))
+            .then(target=>console.log('Verified side-by-side installation:',path.basename(target)))
+            .catch(error=>{console.error(error);process.exitCode=1});
+          JS
           shasum -a 256 "$zip"
       - name: Attach the checked archive to the draft
         env:
