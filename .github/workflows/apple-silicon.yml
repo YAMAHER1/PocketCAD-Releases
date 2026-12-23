@@ -36,6 +36,36 @@ jobs:
           jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
           gh api "/repos/$GH_REPO/releases/assets/$ASSET" -H "Accept: application/octet-stream" > stage.zip
           echo "$EXPECTED  stage.zip" | shasum -a 256 -c -
+      - name: Restore omitted Electron files if the package is compact
+        run: |
+          set -euo pipefail
+          if [[ $(head -c 2 stage.zip) == PK ]]; then exit 0; fi
+          curl --retry 3 -fsSL "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-arm64.zip" -o runtime.zip
+          echo "4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e  runtime.zip" | shasum -a 256 -c -
+          curl --retry 3 -fsSL https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz -o lib.tgz
+          [[ $(openssl dgst -sha512 -binary lib.tgz | openssl base64 -A) == "cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==" ]]
+          tar xzf lib.tgz package/lib
+          node <<'JS'
+          const fs=require('node:fs');
+          const {unzipSync,deflateSync}=require('./package/lib/index.cjs');
+          const digest=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+          const data=fs.readFileSync('stage.zip');
+          const raw=fs.readFileSync('runtime.zip');
+          const parts=unzipSync(raw);
+          let offset=data.indexOf(10)+1;
+          const {matches,runtime,sum}=JSON.parse(data.toString('utf8',0,offset));
+          if (runtime!==digest(raw)) throw Error('Runtime mismatch');
+          const list=[];
+          for (const {key,bytes} of matches) {
+            list.push(data.subarray(offset,offset+bytes),deflateSync(parts[key],{level:3}));
+            offset+=bytes;
+          }
+          list.push(data.subarray(offset));
+          const zip=Buffer.concat(list);
+          if(digest(zip)!==sum) throw Error('ZIP mismatch');
+          console.log('Verified complete ZIP:',sum);
+          fs.writeFileSync('stage.zip',zip);
+          JS
       - name: Sign the app locally and check the archive on ARM64
         run: |
           set -euo pipefail
