@@ -17,7 +17,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 12
     env:
       BUILD: ${{ inputs.build }}
@@ -151,5 +151,7 @@ jobs:
           file="checked-$BUILD-arm64.zip"
           mv "PocketCAD-$BUILD-mac-arm64.zip" "$file"
           if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
+            if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
             gh release upload "v$BUILD" "$file"
+          fi
           fi
