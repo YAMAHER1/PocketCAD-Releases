@@ -45,7 +45,7 @@ jobs:
           echo "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3  electron.zip" | sha256sum -c -
           curl -fsSL --retry 3 "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip" -o pwsh.zip
           echo "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f  pwsh.zip" | sha256sum -c -
-          unzip -q pwsh.zip -d ps
+          python -m zipfile -e pwsh.zip ps
           python - <<'PY'
           import base64, hashlib, json, os, struct, zipfile, pathlib
           from pathlib import Path
