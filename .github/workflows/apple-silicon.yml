@@ -1,0 +1,74 @@
+name: Check PocketCAD on Apple Silicon
+run-name: Apple Silicon · ${{ inputs.build }}
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: PocketCAD build (YYYYMMDD-HHMMSS)
+        required: true
+      asset:
+        description: Unsigned draft asset ID
+        required: true
+      digest:
+        description: Expected SHA-256
+        required: true
+permissions:
+  contents: write
+jobs:
+  mac:
+    if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      BUILD: ${{ inputs.build }}
+      ASSET: ${{ inputs.asset }}
+      EXPECTED: ${{ inputs.digest }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the specified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(uname -m) == arm64 ]]
+          [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$ASSET" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/releases" --paginate --slurp > draft.json
+          jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
+          gh api "/repos/$GH_REPO/releases/assets/$ASSET" -H "Accept: application/octet-stream" > stage.zip
+          echo "$EXPECTED  stage.zip" | shasum -a 256 -c -
+      - name: Sign the app locally and check the archive on ARM64
+        run: |
+          set -euo pipefail
+          app="PocketCAD-$BUILD.app"
+          zip="PocketCAD-$BUILD-mac-arm64.zip"
+          ditto -x -k stage.zip .
+          [[ $(lipo -archs "$app/Contents/MacOS/PocketCAD") == arm64 ]]
+          [[ $(jq -r '.pocketBuild.id' "$app/Contents/Resources/app/package.json") == "$BUILD" ]]
+          python3 - "$app" <<'PY'
+          import os, pathlib, subprocess, sys
+          app = pathlib.Path(sys.argv[1])
+          def sign(path):
+              subprocess.run(['codesign','--force','--sign','-','--timestamp=none',str(path)],check=True)
+          for folder, dirs, files in os.walk(app,topdown=False):
+              for filename in files:
+                  path = pathlib.Path(folder)/filename
+                  if path.is_symlink(): continue
+                  with open(path,'rb') as binary:
+                      if binary.read(4) == bytes.fromhex("cffaedfe"): sign(path)
+              if folder.endswith(('.framework','.app','.xpc')): sign(folder)
+          PY
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent --norsrc "$app" "$zip"
+          mkdir verified
+          ditto -x -k "$zip" verified
+          codesign --verify --deep --strict --verbose=2 "verified/$app"
+          "verified/$app/Contents/MacOS/PocketCAD" --pocket-smoke --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader | tee smoke.log
+          grep -q 'PocketCAD darwin .*"scene":true.*"plan":true.*"isolation":true' smoke.log
+          shasum -a 256 "$zip"
+      - name: Attach the checked archive to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
+          gh release upload "v$BUILD" "PocketCAD-$BUILD-mac-arm64.zip"
