@@ -34,7 +34,7 @@ jobs:
           [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$ASSET" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GH_REPO/releases" --paginate --slurp > draft.json
           jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
-          gh api "/repos/$GH_REPO/releases/assets/$ASSET" -H "Accept: application/octet-stream" > stage.zip
+          curl -fsSL --proto '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "https://api.github.com/repos/$GH_REPO/releases/assets/$ASSET" -o stage.zip
           echo "$EXPECTED  stage.zip" | shasum -a 256 -c -
       - name: Restore omitted Electron files if the package is compact
         run: |
