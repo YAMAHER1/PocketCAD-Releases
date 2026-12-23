@@ -149,7 +149,5 @@ jobs:
           file="checked-$BUILD-arm64.zip"
           mv "PocketCAD-$BUILD-mac-arm64.zip" "$file"
           if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
-            if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
             gh release upload "v$BUILD" "$file"
-          fi
           fi
