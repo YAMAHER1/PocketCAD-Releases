@@ -3,6 +3,11 @@ run-name: Apple Silicon · ${{ inputs.build }}
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Apple Silicon test system
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
       build:
         description: PocketCAD build (YYYYMMDD-HHMMSS)
         required: true
@@ -17,7 +22,7 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 12
     env:
       BUILD: ${{ inputs.build }}
@@ -122,4 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
-          gh release upload "v$BUILD" "PocketCAD-$BUILD-mac-arm64.zip"
+          file="PocketCAD-$BUILD-mac-arm64.zip"
+          if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
+            gh release upload "v$BUILD" "$file"
+          fi
