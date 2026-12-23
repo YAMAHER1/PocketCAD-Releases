@@ -1,0 +1,80 @@
+name: Test published ARM64 archive
+run-name: Mac ARM64 verification · ${{ inputs.build }}
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Published build (YYYYMMDD-HHMMSS)
+        required: true
+      digest:
+        description: Published ZIP SHA-256
+        required: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      BUILD: ${{ inputs.build }}
+      EXPECTED: ${{ inputs.digest }}
+    steps:
+      - name: Verify the public download and run the installed application
+        run: |
+          set -euo pipefail
+          [[ $(uname -m) == arm64 ]]
+          [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          zip="PocketCAD-$BUILD-mac-arm64.zip"
+          app="PocketCAD-$BUILD.app"
+          curl -fsSL --retry 3 "https://github.com/YAMAHER1/PocketCAD-Releases/releases/download/v$BUILD/$zip" -o "$zip"
+          echo "$EXPECTED  $zip" | shasum -a 256 -c -
+          mkdir verified
+          ditto -x -k "$zip" verified
+          [[ $(lipo -archs "verified/$app/Contents/MacOS/PocketCAD") == arm64 ]]
+          [[ $(jq -r '.pocketBuild.id' "verified/$app/Contents/Resources/app/package.json") == "$BUILD" ]]
+          codesign --verify --deep --strict --verbose=2 "verified/$app"
+          binary="verified/$app/Contents/MacOS/PocketCAD"
+          system_profiler SPDisplaysDataType
+          for mode in default metal; do
+            echo "Testing renderer: $mode"
+            if [[ "$mode" == default ]]; then
+              if "$binary" --pocket-smoke | tee smoke.log; then break; fi
+            else
+              if "$binary" --pocket-smoke --use-gl=angle --use-angle="$mode" --ignore-gpu-blocklist | tee smoke.log; then break; fi
+            fi
+          done
+          if ! grep -q '"scene":true.*"plan":true.*"isolation":true' smoke.log; then
+            echo "Native 3D unavailable on this runner. Checking WebGL in a separate software render test."
+            ditto "verified/$app" "test/$app"
+            binary="test/$app/Contents/MacOS/PocketCAD"
+            testlibs="test/$app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries"
+            loader=$(find "/Applications/Google Chrome.app/Contents/Frameworks" -iname 'libvulkan*.dylib' -type f -print -quit 2>/dev/null || true)
+            if [[ -z "$loader" ]]; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install vulkan-loader
+              loader="$(brew --prefix vulkan-loader)/lib/libvulkan.dylib"
+            fi
+            file "$loader"
+            cp -X -L "$loader" "$testlibs/libvulkan.dylib"
+            cp -X -L "$loader" "$testlibs/libvulkan.1.dylib"
+            export VK_ICD_FILENAMES="$PWD/$testlibs/vk_swiftshader_icd.json"
+            for mode in swiftshader swiftshader-webgl; do
+              echo "Testing renderer: $mode"
+              if "$binary" --pocket-smoke --use-gl=angle --use-angle="$mode" --enable-unsafe-swiftshader | tee smoke.log; then break; fi
+            done
+          fi
+          grep -q 'PocketCAD darwin .*"commands":true.*"bridge":true.*"planOk":true.*"parts":51.*"plan":true.*"isolation":true' smoke.log
+          grep -q '"scene":true' smoke.log
+          codesign --verify --deep --strict --verbose=2 "verified/$app"
+          node - "$app" "$zip" <<'JS'
+          const [app, file] = process.argv.slice(2);
+          const fs = require('node:fs'), crypto = require('node:crypto'), path = require('node:path');
+          const {installAlongside} = require('./verified/'+app+'/Contents/Resources/app/updates.cjs');
+          const home = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP,'mac-update-'));
+          const offer = {id:process.env.BUILD, size:fs.statSync(file).size,
+            sha:crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')};
+          installAlongside({app:{getPath:()=>home}}, offer, path.resolve(file))
+            .then(target=>console.log('Verified side-by-side installation:',path.basename(target)))
+            .catch(error=>{console.error(error);process.exitCode=1});
+          JS
+          shasum -a 256 "$zip"
