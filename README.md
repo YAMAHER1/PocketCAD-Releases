@@ -4,12 +4,12 @@
 
 ## [Скачать PocketCAD](https://github.com/YAMAHER1/PocketCAD-Releases/releases/latest)
 
-В версии для Windows доступны CAD, конструктор и игра с общей историей изменений. Для Mac пока доступен предыдущий выпуск. Выберите ссылку для своего устройства.
+В Windows и на Mac с Apple Silicon доступны CAD, конструктор и игра с общей историей изменений. Выберите ссылку для своего устройства.
 
 | Устройство | Файл | Первый запуск |
 | --- | --- | --- |
 | Windows x64 | [EXE · 24.12.2026 19:53:59](https://github.com/YAMAHER1/PocketCAD-Releases/releases/download/v20261224-195359/PocketCAD-20261224-195359-win-x64.exe) | Сохраните файл в постоянную папку, запустите и при желании создайте ярлык. |
-| Mac с Apple Silicon, macOS 13 или новее | [ZIP · 23.12.2026 23:44:08](https://github.com/YAMAHER1/PocketCAD-Releases/releases/download/v20261223-234408/PocketCAD-20261223-234408-mac-arm64.zip) | Распакуйте архив в Finder и перенесите приложение в «Программы». |
+| Mac с Apple Silicon, macOS 13 или новее | [ZIP · 24.12.2026 19:53:59](https://github.com/YAMAHER1/PocketCAD-Releases/releases/download/v20261224-195359/PocketCAD-20261224-195359-mac-arm64.zip) | Распакуйте архив в Finder и перенесите приложение в «Программы». |
 
 Время в имени файла совпадает с версией на стартовом экране. Архивы **Source code** содержат материалы репозитория выпусков. Для установки скачайте EXE или ZIP с названием PocketCAD.
 
