@@ -75,17 +75,28 @@ jobs:
           [[ $(lipo -archs "$app/Contents/MacOS/PocketCAD") == arm64 ]]
           [[ $(jq -r '.pocketBuild.id' "$app/Contents/Resources/app/package.json") == "$BUILD" ]]
           python3 - "$app" <<'PY'
-          import os, pathlib, subprocess, sys
+          import os, pathlib, plistlib, subprocess, sys
           app = pathlib.Path(sys.argv[1])
           def sign(path):
               subprocess.run(['codesign','--force','--sign','-','--timestamp=none',str(path)],check=True)
+          # Signing a bundle's main executable signs its enclosing bundle.
+          # Defer that to the bottom-up directory pass so sibling order
+          # (Contents/MacOS before Contents/Frameworks) cannot sign too early.
+          def principal(path):
+              if path.parent.name == 'MacOS' and path.parent.parent.name == 'Contents':
+                  info = path.parent.parent / 'Info.plist'
+              elif path.parent.parent.name == 'Versions' and path.parent.parent.parent.suffix == '.framework':
+                  info = path.parent / 'Resources' / 'Info.plist'
+              else:
+                  return False
+              return plistlib.loads(info.read_bytes()).get('CFBundleExecutable') == path.name
           for folder, dirs, files in os.walk(app,topdown=False):
               for filename in files:
                   path = pathlib.Path(folder)/filename
                   if path.is_symlink(): continue
                   with open(path,'rb') as binary:
-                      if binary.read(4) == bytes.fromhex("cffaedfe"): sign(path)
-              if folder.endswith(('.framework','.app','.xpc')): sign(folder)
+                      if binary.read(4) == bytes.fromhex("cffaedfe") and not principal(path): sign(path)
+              if pathlib.Path(folder).suffix in ('.framework','.app','.xpc'): sign(folder)
           PY
           codesign --verify --deep --strict --verbose=2 "$app"
           ditto -c -k --keepParent --norsrc "$app" "$zip"
