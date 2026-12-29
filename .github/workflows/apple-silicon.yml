@@ -1,12 +1,12 @@
-name: Check PocketCAD on Apple Silicon
-run-name: Apple Silicon · ${{ inputs.build }}
+name: Check PocketCAD on Mac
+run-name: Mac ${{ inputs.runner }} · ${{ inputs.build }}
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Apple Silicon test system
+        description: Native Mac test system
         type: choice
-        options: [macos-26, macos-15, xcode-27]
+        options: [macos-26, macos-15, xcode-27, macos-26-intel]
         default: macos-26
       build:
         description: PocketCAD build (YYYYMMDD-HHMMSS)
@@ -22,10 +22,12 @@ permissions:
 jobs:
   mac:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: ${{ inputs.runner == 'xcode-27' && 'xcode-27' || inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ inputs.runner == 'macos-26-intel' && 'macos-26-intel' || inputs.runner == 'xcode-27' && 'xcode-27' || inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 12
     env:
       BUILD: ${{ inputs.build }}
+      CPU: ${{ inputs.runner == 'macos-26-intel' && 'x86_64' || 'arm64' }}
+      ARCH: ${{ inputs.runner == 'macos-26-intel' && 'x64' || 'arm64' }}
       ASSET: ${{ inputs.asset }}
       EXPECTED: ${{ inputs.digest }}
       GH_REPO: ${{ github.repository }}
@@ -35,7 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ $(uname -m) == arm64 ]]
+          [[ $(uname -m) == "$CPU" ]]
           [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$ASSET" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
           gh api "repos/$GH_REPO/releases" --paginate --slurp > draft.json
           jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
@@ -45,8 +47,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ $(head -c 2 stage.zip) == PK ]]; then exit 0; fi
-          curl --retry 3 -fsSL "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-arm64.zip" -o runtime.zip
-          echo "4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e  runtime.zip" | shasum -a 256 -c -
+          curl --retry 3 -fsSL "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-$ARCH.zip" -o runtime.zip
+          runtime_sha=4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e
+          if [[ "$ARCH" == x64 ]]; then runtime_sha=5f24b6b10fdc4c40ca1ff4927cc4f7f29a3743f63230a4970d10c282f5b8ab2f; fi
+          echo "$runtime_sha  runtime.zip" | shasum -a 256 -c -
           curl --retry 3 -fsSL https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz -o lib.tgz
           [[ $(openssl dgst -sha512 -binary lib.tgz | openssl base64 -A) == "cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==" ]]
           tar xzf lib.tgz package/lib
@@ -71,13 +75,13 @@ jobs:
           console.log('Verified complete ZIP:',sum);
           fs.writeFileSync('stage.zip',zip);
           JS
-      - name: Sign the app locally and check the archive on ARM64
+      - name: Sign the app locally and check the native archive
         run: |
           set -euo pipefail
           app="PocketCAD-$BUILD.app"
-          zip="PocketCAD-$BUILD-mac-arm64.zip"
+          zip="PocketCAD-$BUILD-mac-$ARCH.zip"
           ditto -x -k stage.zip .
-          [[ $(lipo -archs "$app/Contents/MacOS/PocketCAD") == arm64 ]]
+          [[ $(lipo -archs "$app/Contents/MacOS/PocketCAD") == "$CPU" ]]
           [[ $(jq -r '.pocketBuild.id' "$app/Contents/Resources/app/package.json") == "$BUILD" ]]
           python3 - "$app" <<'PY'
           import os, pathlib, subprocess, sys
@@ -147,7 +151,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
-          file="PocketCAD-$BUILD-mac-arm64.zip"
+          file="PocketCAD-$BUILD-mac-$ARCH.zip"
           if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
             gh release upload "v$BUILD" "$file"
           fi

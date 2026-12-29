@@ -1,13 +1,18 @@
-name: Check PocketCAD on Windows x64
-run-name: Windows x64 · ${{ inputs.build }}
+name: Check PocketCAD on Windows
+run-name: Windows ${{ inputs.arch }} · ${{ inputs.build }}
 on:
   workflow_dispatch:
     inputs:
+      arch:
+        description: Native architecture
+        type: choice
+        options: [x64, arm64]
+        default: x64
       build:
         description: PocketCAD build (YYYYMMDD-HHMMSS)
         required: true
       asset:
-        description: Compact draft asset ID
+        description: EXE or compact x64 draft asset ID
         required: true
       digest:
         description: Expected SHA-256
@@ -17,13 +22,14 @@ permissions:
 jobs:
   windows:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: windows-2025
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     defaults:
       run:
         shell: bash
     timeout-minutes: 12
     env:
       BUILD: ${{ inputs.build }}
+      ARCH: ${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}
       ASSET: ${{ inputs.asset }}
       EXPECTED: ${{ inputs.digest }}
       GH_REPO: ${{ github.repository }}
@@ -38,9 +44,14 @@ jobs:
           jq -e --arg id "$ASSET" --arg tag "v$BUILD" 'any(.[][]; .draft and .tag_name==$tag and any(.assets[]; (.id | tostring)==$id))' draft.json
           curl -fsSL --proto '=https' --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "https://api.github.com/repos/$GH_REPO/releases/assets/$ASSET" -o stage.bin
           echo "$EXPECTED  stage.bin" | sha256sum -c -
-      - name: Verify the official Windows runtime and reproduce the Windows release
+      - name: Use a complete EXE or reconstruct the compact x64 package
         run: |
           set -euo pipefail
+          if [[ $(head -c 2 stage.bin) == MZ ]]; then
+            cp stage.bin "PocketCAD-$BUILD-win-$ARCH.exe"
+            exit 0
+          fi
+          [[ "$ARCH" == x64 ]]
           curl -fsSL --retry 3 "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip" -o electron.zip
           echo "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3  electron.zip" | sha256sum -c -
           curl -fsSL --retry 3 "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip" -o pwsh.zip
@@ -114,20 +125,32 @@ jobs:
           assert digest==config['sum'], 'Final EXE mismatch'
           print('Verified entire EXE:',digest)
           PY
-      - name: Test the exact EXE on Windows x64
+      - name: Test the exact EXE on native Windows
         shell: pwsh
         run: |
-          $bin=Join-Path $PWD "PocketCAD-$env:BUILD-win-x64.exe"
+          $bin=Join-Path $PWD "PocketCAD-$env:BUILD-win-$env:ARCH.exe"
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) { throw 'Wrong runner CPU' }
           $p=Start-Process -FilePath $bin -WindowStyle Hidden -ArgumentList '--pocket-smoke' -PassThru -RedirectStandardOutput smoke.log -RedirectStandardError errors.log
           if(!$p.WaitForExit(120000)){throw 'Launch timeout'}
           $p.WaitForExit()
           $log=Get-Content smoke.log -Raw
           Write-Host $log
           if($p.ExitCode -ne 0 -or $log -notmatch '"scene":true.*"plan":true.*"isolation":true'){throw 'Smoke failed'}
+          $engine = @(Get-ChildItem -LiteralPath 'qa-local/PocketCAD/One' -Filter PocketCAD.exe -Recurse -File)
+          if ($engine.Count -ne 1) {throw 'Expected one runtime'}
+          $pe = [IO.File]::ReadAllBytes($engine[0].FullName)
+          $machine = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60)+4)
+          if ($machine -ne $(if ($env:ARCH -eq 'arm64') {0xaa64} else {0x8664})) {throw 'Wrong runtime CPU'}
+          $meta = Get-Content -LiteralPath (Join-Path $engine[0].DirectoryName 'resources/app/package.json') -Raw | ConvertFrom-Json
+          if ($meta.pocketBuild.id -ne $env:BUILD) {throw 'Wrong application version'}
+          Get-FileHash -LiteralPath $bin | Format-List
       - name: Attach the tested EXE to the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ $(gh release view "v$BUILD" --json isDraft -q .isDraft) == true ]]
-          gh release upload "v$BUILD" "PocketCAD-$BUILD-win-x64.exe"
+          file="PocketCAD-$BUILD-win-$ARCH.exe"
+          if ! gh release view "v$BUILD" --json assets -q '.assets[].name' | grep -Fxq "$file"; then
+            gh release upload "v$BUILD" "$file"
+          fi

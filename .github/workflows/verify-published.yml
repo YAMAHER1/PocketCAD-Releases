@@ -1,8 +1,13 @@
-name: Test published ARM64 archive
-run-name: Mac ARM64 verification · ${{ inputs.build }}
+name: Test published Mac archive
+run-name: Mac ${{ inputs.arch }} verification · ${{ inputs.build }}
 on:
   workflow_dispatch:
     inputs:
+      arch:
+        description: Native architecture
+        type: choice
+        options: [arm64, x64]
+        default: arm64
       build:
         description: Published build (YYYYMMDD-HHMMSS)
         required: true
@@ -14,24 +19,26 @@ permissions:
 jobs:
   verify:
     if: github.repository == 'YAMAHER1/PocketCAD-Releases' && github.ref == 'refs/heads/main' && github.actor == 'YAMAHER1'
-    runs-on: macos-latest
+    runs-on: ${{ inputs.arch == 'x64' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 10
     env:
       BUILD: ${{ inputs.build }}
+      CPU: ${{ inputs.arch == 'x64' && 'x86_64' || 'arm64' }}
+      ARCH: ${{ inputs.arch == 'x64' && 'x64' || 'arm64' }}
       EXPECTED: ${{ inputs.digest }}
     steps:
       - name: Verify the public download and run the installed application
         run: |
           set -euo pipefail
-          [[ $(uname -m) == arm64 ]]
+          [[ $(uname -m) == "$CPU" ]]
           [[ "$BUILD" =~ ^[0-9]{8}-[0-9]{6}$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
-          zip="PocketCAD-$BUILD-mac-arm64.zip"
+          zip="PocketCAD-$BUILD-mac-$ARCH.zip"
           app="PocketCAD-$BUILD.app"
           curl -fsSL --retry 3 "https://github.com/YAMAHER1/PocketCAD-Releases/releases/download/v$BUILD/$zip" -o "$zip"
           echo "$EXPECTED  $zip" | shasum -a 256 -c -
           mkdir verified
           ditto -x -k "$zip" verified
-          [[ $(lipo -archs "verified/$app/Contents/MacOS/PocketCAD") == arm64 ]]
+          [[ $(lipo -archs "verified/$app/Contents/MacOS/PocketCAD") == "$CPU" ]]
           [[ $(jq -r '.pocketBuild.id' "verified/$app/Contents/Resources/app/package.json") == "$BUILD" ]]
           codesign --verify --deep --strict --verbose=2 "verified/$app"
           binary="verified/$app/Contents/MacOS/PocketCAD"
